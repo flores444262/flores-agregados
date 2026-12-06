@@ -11,13 +11,10 @@ const STATE = {
   ventas:         [],
   gastos:         [],
   compras:        [],
-  prestamos:      [],
-  diasTrabajados: 26,
   mesActivo:      'todos',
   editingVenta:   null,
   editingGasto:   null,
   editingCompra:  null,
-  editingPrestamo:null,
 };
 
 // ═══════════════════════════════════════════════════════════
@@ -229,12 +226,6 @@ const COMPRAS_INIT = [
   {id:20,fecha:"2026-05-21",agregado:"arena fina",    cantidad:22,  costo:600},
 ];
 
-const PRESTAMOS_INIT = [
-  {id:1,nombre:"Préstamo 1",monto:2181,fecha:"2026-05-01"},
-  {id:2,nombre:"Préstamo 2",monto:3790,fecha:"2026-05-01"},
-  {id:3,nombre:"Préstamo 3",monto:700, fecha:"2026-05-01"},
-];
-
 // ═══════════════════════════════════════════════════════════
 //  PERSISTENCIA LOCAL
 // ═══════════════════════════════════════════════════════════
@@ -247,52 +238,104 @@ function loadData() {
     try { localStorage.removeItem(k); } catch(e) {}
   });
 
-  let loaded = false;
+  let saved = null;
   try {
-    const saved = localStorage.getItem(LS_KEY);
-    if (saved) {
-      const d = JSON.parse(saved);
-      STATE.capitalInicial = d.capitalInicial ?? 3000;
-      STATE.diasTrabajados = d.diasTrabajados ?? 26;
-      STATE.mesActivo      = d.mesActivo      ?? 'todos';
-      if (d.ventas    && d.ventas.length    > 0) { STATE.ventas    = d.ventas;    loaded = true; }
-      if (d.gastos    && d.gastos.length    > 0)   STATE.gastos    = d.gastos;
-      if (d.compras   && d.compras.length   > 0)   STATE.compras   = d.compras;
-      if (d.prestamos && d.prestamos.length > 0)   STATE.prestamos = d.prestamos;
-    }
+    const raw = localStorage.getItem(LS_KEY);
+    if (raw) saved = JSON.parse(raw);
   } catch(e) { console.warn('loadData parse error:', e); }
 
-  // Si no hay datos guardados → cargar datos iniciales
-  if (!loaded || !STATE.ventas    || STATE.ventas.length    === 0) STATE.ventas    = VENTAS_INIT.map(v=>({...v}));
-  if (!STATE.gastos    || STATE.gastos.length    === 0) STATE.gastos    = GASTOS_INIT.map(g=>({...g}));
-  if (!STATE.compras   || STATE.compras.length   === 0) STATE.compras   = COMPRAS_INIT.map(c=>({...c}));
-  if (!STATE.prestamos || STATE.prestamos.length === 0) STATE.prestamos = PRESTAMOS_INIT.map(p=>({...p}));
+  if (saved) {
+    // Hay datos guardados: se usan tal cual, aunque una lista esté vacía
+    // (si borraste todos los gastos, deben seguir borrados).
+    STATE.capitalInicial = saved.capitalInicial ?? 3000;
+    STATE.mesActivo      = saved.mesActivo      ?? 'todos';
+    STATE.ventas  = Array.isArray(saved.ventas)  ? saved.ventas  : [];
+    STATE.gastos  = Array.isArray(saved.gastos)  ? saved.gastos  : [];
+    STATE.compras = Array.isArray(saved.compras) ? saved.compras : [];
+  } else {
+    // Primera vez en este dispositivo → datos iniciales
+    loadDefaults();
+  }
 }
 
 function loadDefaults() {
   STATE.ventas    = VENTAS_INIT.map(v=>({...v}));
   STATE.gastos    = GASTOS_INIT.map(g=>({...g}));
   STATE.compras   = COMPRAS_INIT.map(c=>({...c}));
-  STATE.prestamos = PRESTAMOS_INIT.map(p=>({...p}));
 }
 
 function saveData() {
-  localStorage.setItem(LS_KEY, JSON.stringify({
-    capitalInicial: STATE.capitalInicial,
-    ventas:   STATE.ventas,
-    gastos:   STATE.gastos,
-    compras:  STATE.compras,
-    prestamos:STATE.prestamos,
-    diasTrabajados: STATE.diasTrabajados,
-    mesActivo: STATE.mesActivo,
-  }));
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      capitalInicial: STATE.capitalInicial,
+      ventas:   STATE.ventas,
+      gastos:   STATE.gastos,
+      compras:  STATE.compras,
+      mesActivo: STATE.mesActivo,
+    }));
+  } catch(e) {
+    console.error('saveData', e);
+    showToast('❌ No se pudo guardar en este dispositivo', 'error');
+  }
 }
 
 // ═══════════════════════════════════════════════════════════
-//  FIREBASE INTEGRATION
-//  Conecta con db.js — con timeout para no bloquear la app
+//  FIREBASE — cola de cambios pendientes
+//  Cada cambio se guarda primero en una cola local. La cola se
+//  envía a Firebase en orden; si no hay internet, se reintenta
+//  después. Así nada de lo anotado sin conexión se pierde.
 // ═══════════════════════════════════════════════════════════
+const TABLES     = ['ventas','gastos','compras'];
+const OUTBOX_KEY = 'flores-agr-outbox';
 let FB_ENABLED = false;
+let OUTBOX = [];
+let flushing = false;
+
+function loadOutbox() {
+  try { OUTBOX = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); }
+  catch(e) { OUTBOX = []; }
+  if (!Array.isArray(OUTBOX)) OUTBOX = [];
+}
+function saveOutbox() {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(OUTBOX)); } catch(e) {}
+  updatePendientesUI();
+}
+
+function queueSync(op) {
+  OUTBOX.push(op);
+  saveOutbox();
+  flushOutbox();
+}
+
+async function runOp(op) {
+  if (op.kind === 'put')     return DB.put(op.table, op.record);
+  if (op.kind === 'del')     return DB.remove(op.table, op.id);
+  if (op.kind === 'replace') return DB.replaceTable(op.table, op.records);
+}
+
+// Envía la cola. Devuelve true si quedó vacía.
+async function flushOutbox() {
+  if (!FB_ENABLED || typeof DB === 'undefined') return OUTBOX.length === 0;
+  if (flushing) return false;
+  flushing = true;
+  if (OUTBOX.length) updateSyncPill('syncing');
+  try {
+    while (OUTBOX.length) {
+      await withTimeout(runOp(OUTBOX[0]), 10000);
+      OUTBOX.shift();
+      saveOutbox();
+    }
+    updateSyncPill('online');
+    return true;
+  } catch(e) {
+    console.warn('[Firebase] sin conexión, se reintentará:', e.message);
+    FB_ENABLED = false;
+    updateSyncPill('offline');
+    return false;
+  } finally {
+    flushing = false;
+  }
+}
 
 // Promesa con timeout para evitar colgarse
 function withTimeout(promise, ms = 6000) {
@@ -307,35 +350,34 @@ function withTimeout(promise, ms = 6000) {
 async function initFirebase() {
   if (typeof DB === 'undefined') return;
   try {
-    // Verificar conexión con timeout de 5 segundos
-    const ok = await withTimeout(DB.init(), 5000);
-    FB_ENABLED = ok;
-    if (ok) {
-      // Cargar datos desde Firebase con timeout de 8 segundos
-      const [ventas, gastos, compras, prestamos, cfg] = await withTimeout(
-        Promise.all([
-          DB.getVentas(),
-          DB.getGastos(),
-          DB.getCompras(),
-          DB.getPrestamos(),
-          DB.getConfig(),
-        ]),
-        8000
-      );
-      if (ventas    && ventas.length)    STATE.ventas    = ventas;
-      if (gastos    && gastos.length)    STATE.gastos    = gastos;
-      if (compras   && compras.length)   STATE.compras   = compras;
-      if (prestamos && prestamos.length) STATE.prestamos = prestamos;
-      if (cfg) {
-        STATE.capitalInicial = cfg.capitalInicial  ?? STATE.capitalInicial;
-        STATE.diasTrabajados = cfg.diasTrabajados  ?? STATE.diasTrabajados;
-        STATE.mesActivo      = cfg.mesActivo       ?? STATE.mesActivo;
-      }
-      updateSyncPill('online');
-      showToast('🔥 Firebase conectado', 'success');
+    FB_ENABLED = await withTimeout(DB.init(), 5000);
+    if (!FB_ENABLED) { updateSyncPill('offline'); return; }
+
+    // 1. Primero subir lo que se anotó sin conexión
+    const vacia = await flushOutbox();
+    if (!vacia) return; // sin conexión estable: seguimos con los datos locales
+
+    // 2. Luego traer lo que hay en Firebase
+    const [ventas, gastos, compras, cfg] = await withTimeout(Promise.all([
+      DB.fetchTable('ventas'), DB.fetchTable('gastos'),
+      DB.fetchTable('compras'), DB.fetchConfig(),
+    ]), 10000);
+
+    if (!ventas.length && !gastos.length && !compras.length) {
+      // Firebase vacío (primera vez): subir los datos de este dispositivo
+      TABLES.forEach(t => OUTBOX.push({kind:'replace', table:t, records:STATE[t]}));
+      OUTBOX.push({kind:'put', table:'config', record:configRecord()});
+      saveOutbox();
+      await flushOutbox();
     } else {
-      updateSyncPill('offline');
+      // Firebase es la fuente de verdad (la cola ya se subió)
+      STATE.ventas  = ventas;
+      STATE.gastos  = gastos;
+      STATE.compras = compras;
+      if (cfg && cfg.capitalInicial != null) STATE.capitalInicial = cfg.capitalInicial;
+      saveData();
     }
+    updateSyncPill('online');
   } catch(e) {
     // Si Firebase falla o tarda mucho → usa datos locales sin bloquear
     console.warn('[Firebase] Error o timeout — usando datos locales:', e.message);
@@ -344,16 +386,23 @@ async function initFirebase() {
   }
 }
 
-async function fbSave(table, record) {
-  if (FB_ENABLED && typeof DB !== 'undefined') {
-    try { await DB.save(table, record); } catch(e) {}
-  }
+// Reintentar cuando vuelve internet o cada 30 s si hay pendientes
+async function reconnect() {
+  if (FB_ENABLED || typeof DB === 'undefined') { flushOutbox(); return; }
+  try {
+    FB_ENABLED = await withTimeout(DB.init(), 5000);
+    if (FB_ENABLED) await flushOutbox();
+  } catch(e) { FB_ENABLED = false; }
 }
-async function fbDelete(table, id) {
-  if (FB_ENABLED && typeof DB !== 'undefined') {
-    try { await DB.del(table, id); } catch(e) {}
-  }
+window.addEventListener('online', reconnect);
+setInterval(() => { if (OUTBOX.length) reconnect(); }, 30000);
+
+function configRecord() {
+  return { id:'settings', key:'settings', capitalInicial:STATE.capitalInicial };
 }
+
+function fbSave(table, record)  { queueSync({kind:'put', table, record:{...record}}); }
+function fbDelete(table, id)    { queueSync({kind:'del', table, id}); }
 
 function updateSyncPill(state) {
   const pill = document.getElementById('sync-pill');
@@ -367,6 +416,15 @@ function updateSyncPill(state) {
   ss.className = `sync-status ${state}`;
   ss.querySelector('#dot-label').textContent =
     state==='online'?'🟢 Firebase OK':state==='syncing'?'🟡 Sincronizando...':'🔴 Local (sin Firebase)';
+  updatePendientesUI();
+}
+
+function updatePendientesUI() {
+  const el = document.getElementById('firebase-pendientes');
+  if (!el) return;
+  el.textContent = OUTBOX.length
+    ? `⏳ ${OUTBOX.length} cambio${OUTBOX.length!==1?'s':''} esperando para subir a Firebase.`
+    : '✅ Todo está subido a Firebase.';
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -375,8 +433,42 @@ function updateSyncPill(state) {
 const fmt  = n => `S/ ${(+n||0).toLocaleString('es-PE',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
 const fmtN = n => (+n||0).toLocaleString('es-PE',{minimumFractionDigits:2,maximumFractionDigits:2});
 const cap  = s => s ? s.charAt(0).toUpperCase()+s.slice(1) : '';
-function nextId(arr) { return arr.length ? Math.max(...arr.map(x=>x.id))+1 : 1; }
-function todayStr()  { return new Date().toISOString().slice(0,10); }
+// Escapar texto antes de meterlo en HTML (nombres con comillas, < >, etc.)
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// Id único aunque dos celulares registren al mismo tiempo
+// (antes era "el mayor + 1" y dos dispositivos podían repetirlo).
+let lastId = 0;
+function newId(arr) {
+  const max = arr.reduce((m,x)=>Math.max(m, +x.id||0), 0);
+  let id = Date.now() * 100 + Math.floor(Math.random()*100);
+  id = Math.max(id, max + 1, lastId + 1);
+  lastId = id;
+  return id;
+}
+
+// N° de pedido visible: orden por fecha (1, 2, 3...), no el id interno
+function numerosPedido() {
+  const map = new Map();
+  [...STATE.ventas]
+    .sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||'') || (+a.id)-(+b.id))
+    .forEach((v,i)=>map.set(v.id, i+1));
+  return map;
+}
+
+// Fecha de hoy en hora local (antes usaba UTC y después de las 7 pm daba mañana)
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+// Mismo material escrito de distintas formas
+const MATERIAL_ALIAS = { 'piedra pilca':'pilca', 'piedra opilca':'pilca', 'hormigon':'ormigon' };
+function normMaterial(m) {
+  const k = (m||'').toLowerCase().trim().replace(/\s+/g,' ');
+  return MATERIAL_ALIAS[k] || k;
+}
 function formatDate(str) {
   if (!str) return '';
   const d = new Date(str+'T00:00:00');
@@ -386,7 +478,7 @@ function getWeekKey(str) {
   if (!str) return '';
   const d=new Date(str+'T00:00:00'), day=d.getDay();
   d.setDate(d.getDate()-day+(day===0?-6:1));
-  return d.toISOString().slice(0,10);
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -446,18 +538,20 @@ function calcFinancials() {
   const totalGanancias = ventasF.reduce((s,v)  => s+(+v.ganancia||0),   0);
   const totalGastos    = gastosF.reduce((s,g)  => s+(+g.monto||0),      0);
   const totalCompras   = comprasF.reduce((s,c) => s+(+c.costo||0),      0);
-  const totalPrestamos = STATE.prestamos.reduce((s,p) => s+(+p.monto||0), 0);
 
-  // Ganancia diaria (siempre sobre todos los datos)
-  const gananciaTotal = STATE.ventas.reduce((s,v) => s+(+v.ganancia||0), 0);
-  const descDiario    = STATE.diasTrabajados > 0 ? gananciaTotal / STATE.diasTrabajados : 0;
-  const capitalActual = STATE.capitalInicial + totalGanancias - totalGastos - totalCompras - totalPrestamos;
+  // Capital actual = capital inicial + ganancias − gastos (de todo el tiempo).
+  // La ganancia de cada venta ya descuenta el costo del material, así que
+  // las compras de agregados NO se restan otra vez (antes se restaban dos veces).
+  const ganTodo    = STATE.ventas.reduce((s,v) => s+(+v.ganancia||0), 0);
+  const gastosTodo = STATE.gastos.reduce((s,g) => s+(+g.monto||0),    0);
+  const capitalActual = STATE.capitalInicial + ganTodo - gastosTodo;
+  const gananciaNeta  = totalGanancias - totalGastos;
 
   const cobrado    = ventasF.filter(v=>(v.pagado||'').toUpperCase()==='SI').reduce((s,v)=>s+(+v.totalVenta||0),0);
   const pendiente  = ventasF.filter(v=>(v.pagado||'').toUpperCase()!=='SI').reduce((s,v)=>s+(+v.totalVenta||0),0);
 
   return { totalVentas, totalCostos, totalGanancias, totalGastos, totalCompras,
-           totalPrestamos, descDiario, capitalActual, cobrado, pendiente };
+           gananciaNeta, capitalActual, cobrado, pendiente };
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -466,7 +560,7 @@ function calcFinancials() {
 const TAB_TITLES = {
   dashboard:'Dashboard', ventas:'Ventas / Pedidos',
   gastos:'Gastos Adicionales', stock:'Stock / Compras',
-  prestamos:'Préstamos', resumen:'Resumen General',
+  resumen:'Resumen General',
   configuracion:'Configuración',
 };
 
@@ -483,7 +577,6 @@ function switchTab(tab) {
     case 'ventas':        renderVentas();    break;
     case 'gastos':        renderGastos();    break;
     case 'stock':         renderStock();     break;
-    case 'prestamos':     renderPrestamos(); break;
     case 'resumen':       renderResumen();   break;
     case 'configuracion': renderConfig();    break;
   }
@@ -525,15 +618,16 @@ function renderDashboard() {
   capCard.className = `kpi-card ${fin.capitalActual>=0?'accent-teal':'accent-red'}`;
 
   // Últimos pedidos
-  const recent = [...ventasF].sort((a,b)=>b.id-a.id).slice(0,10);
+  const recent = [...ventasF].sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||'') || b.id-a.id).slice(0,10);
+  const nums = numerosPedido();
   document.getElementById('recent-count').textContent = ventasF.length;
   document.getElementById('tbody-recent').innerHTML = recent.length ? recent.map(v=>`
     <tr>
-      <td class="mono">${v.id}</td>
+      <td class="mono">${nums.get(v.id)}</td>
       <td>${formatDate(v.fecha)}</td>
-      <td>${cap(v.cliente)||'—'}</td>
-      <td>${cap(v.material)}</td>
-      <td class="mono">${v.cantidad}</td>
+      <td>${esc(cap(v.cliente))||'—'}</td>
+      <td>${esc(cap(v.material))}</td>
+      <td class="mono">${esc(v.cantidad)}</td>
       <td class="mono">${fmt(v.totalVenta)}</td>
       <td class="mono ${+v.ganancia>=0?'pos':'neg'}">${fmt(v.ganancia)}</td>
       <td><span class="badge badge-${(v.pagado||'').toLowerCase()==='si'?'si':'no'}">${v.pagado==='SI'?'✅ Pagado':'⏳ Pend.'}</span></td>
@@ -591,12 +685,12 @@ function renderVentas() {
   const ventas = filterByMes(STATE.ventas);
   // Fill datalists & selects
   const clientes = [...new Set(STATE.ventas.map(v=>v.cliente).filter(Boolean))].sort();
-  document.getElementById('list-clientes').innerHTML = clientes.map(c=>`<option value="${c}">`).join('');
+  document.getElementById('list-clientes').innerHTML = clientes.map(c=>`<option value="${esc(c)}">`).join('');
   document.getElementById('filter-cliente').innerHTML =
-    `<option value="">Todos los clientes</option>` + clientes.map(c=>`<option value="${cap(c)}">${cap(c)}</option>`).join('');
+    `<option value="">Todos los clientes</option>` + clientes.map(c=>`<option value="${esc(cap(c))}">${esc(cap(c))}</option>`).join('');
   const mats = [...new Set(STATE.ventas.map(v=>v.material).filter(Boolean))].sort();
   document.getElementById('filter-material').innerHTML =
-    `<option value="">Todos los materiales</option>` + mats.map(m=>`<option value="${cap(m)}">${cap(m)}</option>`).join('');
+    `<option value="">Todos los materiales</option>` + mats.map(m=>`<option value="${esc(cap(m))}">${esc(cap(m))}</option>`).join('');
 
   document.getElementById('ventas-count-label').textContent = `${ventas.length} pedido${ventas.length!==1?'s':''}`;
   renderVentasTable(ventas);
@@ -610,28 +704,29 @@ function renderVentasTable(ventas) {
   const pagados  = ventas.filter(v=>(v.pagado||'').toUpperCase()==='SI').reduce((s,v)=>s+(+v.totalVenta||0),0);
   const pendiente= ventas.filter(v=>(v.pagado||'').toUpperCase()!=='SI').reduce((s,v)=>s+(+v.totalVenta||0),0);
 
+  const nums = numerosPedido();
   tbody.innerHTML = ventas.length ? ventas.map(v=>`
     <tr>
-      <td class="mono">${v.id}</td>
+      <td class="mono">${nums.get(v.id)}</td>
       <td>${formatDate(v.fecha)}</td>
-      <td>${cap(v.cliente)||'—'}</td>
+      <td>${esc(cap(v.cliente))||'—'}</td>
       <td>
         <span class="badge badge-${(v.pagado||'').toLowerCase()==='si'?'si':'no'} badge-click"
           onclick="togglePago(${v.id})" title="Click para cambiar estado">
           ${v.pagado==='SI'?'✅ Pagado':'⏳ Pendiente'}
         </span>
       </td>
-      <td>${cap(v.material)}</td>
-      <td class="mono">${v.cantidad} m³</td>
+      <td>${esc(cap(v.material))}</td>
+      <td class="mono">${esc(v.cantidad)} m³</td>
       <td class="mono">S/ ${fmtN(v.precioVenta)}</td>
       <td class="mono">${fmt(v.totalVenta)}</td>
-      <td class="mono">${v.cantComprada??'—'}</td>
+      <td class="mono">${esc(v.cantComprada??'—')}</td>
       <td class="mono">S/ ${fmtN(v.costoM3)}</td>
       <td class="mono">${fmt(v.totalCosto)}</td>
       <td class="mono ${+v.ganancia>=0?'pos':'neg'}">${fmt(v.ganancia)}</td>
       <td style="text-align:center">
         <button class="btn-icon" onclick="editVenta(${v.id})" title="Editar">✏️</button>
-        <button class="btn-icon del" onclick="confirmDelete('venta',${v.id},'Pedido #${v.id} – ${cap(v.cliente)||'?'}')" title="Eliminar">🗑️</button>
+        <button class="btn-icon del" onclick="confirmDelete('venta',${v.id})" title="Eliminar">🗑️</button>
       </td>
     </tr>`).join('') :
     `<tr><td colspan="13" style="text-align:center;padding:28px;color:var(--text3)">Sin ventas en este período</td></tr>`;
@@ -688,7 +783,8 @@ function autoFillCosto() {
 function calcVenta() {
   const cant  = parseFloat(document.getElementById('v-cantidad').value)||0;
   const pv    = parseFloat(document.getElementById('v-precio-venta').value)||0;
-  const cantC = parseFloat(document.getElementById('v-cant-comprada').value)||cant;
+  const ccRaw = document.getElementById('v-cant-comprada').value;
+  const cantC = ccRaw === '' ? cant : (parseFloat(ccRaw)||0);
   const cm3   = parseFloat(document.getElementById('v-costo-m3').value)||0;
   document.getElementById('v-total-venta').value = (cant*pv).toFixed(2);
   document.getElementById('v-total-costo').value = (cantC*cm3).toFixed(2);
@@ -705,9 +801,10 @@ function saveVenta() {
   const material     = document.getElementById('v-material').value;
   const cantidad     = parseFloat(document.getElementById('v-cantidad').value);
   const precioVenta  = parseFloat(document.getElementById('v-precio-venta').value);
-  const cantComprada = parseFloat(document.getElementById('v-cant-comprada').value)||cantidad;
+  const ccRaw        = document.getElementById('v-cant-comprada').value;
+  const cantComprada = ccRaw === '' ? cantidad : parseFloat(ccRaw);
   const costoM3      = parseFloat(document.getElementById('v-costo-m3').value)||0;
-  if (!fecha||!material||isNaN(cantidad)||isNaN(precioVenta)) {
+  if (!fecha||!material||isNaN(cantidad)||isNaN(precioVenta)||cantidad<=0||precioVenta<0||isNaN(cantComprada)) {
     showToast('⚠️ Completa todos los campos obligatorios','error'); return;
   }
   const totalVenta=cantidad*precioVenta, totalCosto=cantComprada*costoM3, ganancia=totalVenta-totalCosto;
@@ -720,7 +817,7 @@ function saveVenta() {
       showToast('✅ Pedido actualizado');
     }
   } else {
-    const newV = {id:nextId(STATE.ventas),fecha,cliente,pagado,material,cantidad,precioVenta,totalVenta,cantComprada,costoM3,totalCosto,ganancia};
+    const newV = {id:newId(STATE.ventas),fecha,cliente,pagado,material,cantidad,precioVenta,totalVenta,cantComprada,costoM3,totalCosto,ganancia};
     STATE.ventas.push(newV);
     fbSave('ventas', newV);
     showToast('✅ Pedido registrado');
@@ -731,8 +828,9 @@ function saveVenta() {
 function editVenta(id) {
   const v = STATE.ventas.find(x=>x.id===id); if(!v)return;
   STATE.editingVenta = id;
-  document.getElementById('modal-venta-title').textContent = `Editar Pedido #${id}`;
-  document.getElementById('v-numero').value        = v.id;
+  const n = numerosPedido().get(id);
+  document.getElementById('modal-venta-title').textContent = `Editar Pedido #${n}`;
+  document.getElementById('v-numero').value        = n;
   document.getElementById('v-fecha').value         = v.fecha;
   document.getElementById('v-cliente').value       = v.cliente;
   document.getElementById('v-pagado').value        = v.pagado;
@@ -756,7 +854,7 @@ function resetVentaForm() {
   document.getElementById('v-material').value  = '';
   document.getElementById('v-pagado').value    = 'SI';
   document.getElementById('v-fecha').value     = todayStr();
-  document.getElementById('v-numero').value    = nextId(STATE.ventas);
+  document.getElementById('v-numero').value    = STATE.ventas.length + 1;
   document.getElementById('v-ganancia').style.color = 'var(--green)';
   document.getElementById('modal-venta-title').textContent = 'Nuevo Pedido';
 }
@@ -766,16 +864,16 @@ function resetVentaForm() {
 // ═══════════════════════════════════════════════════════════
 function renderGastos(filtered) {
   const gastos = filtered ?? filterByMes(STATE.gastos);
-  const sorted = [...gastos].sort((a,b)=>b.fecha.localeCompare(a.fecha));
+  const sorted = [...gastos].sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));
 
   document.getElementById('tbody-gastos').innerHTML = sorted.length ? sorted.map(g=>`
     <tr>
       <td>${formatDate(g.fecha)}</td>
-      <td>${cap(g.descripcion)}</td>
+      <td>${esc(cap(g.descripcion))}</td>
       <td class="mono neg">${fmt(g.monto)}</td>
       <td style="text-align:center">
         <button class="btn-icon" onclick="editGasto(${g.id})" title="Editar">✏️</button>
-        <button class="btn-icon del" onclick="confirmDelete('gasto',${g.id},'${cap(g.descripcion)}')" title="Eliminar">🗑️</button>
+        <button class="btn-icon del" onclick="confirmDelete('gasto',${g.id})" title="Eliminar">🗑️</button>
       </td>
     </tr>`).join('') :
     `<tr><td colspan="4" style="text-align:center;padding:28px;color:var(--text3)">Sin gastos en este período</td></tr>`;
@@ -787,7 +885,7 @@ function renderGastos(filtered) {
   gastos.forEach(g=>{ const k=cap(g.descripcion); cats[k]=(cats[k]||0)+(+g.monto||0); });
   const cs = Object.entries(cats).sort((a,b)=>b[1]-a[1]).slice(0,10);
   document.getElementById('gastos-categorias').innerHTML = cs.map(([k,v])=>`
-    <div class="cat-row"><span>${k}</span><span class="cat-val">${fmt(v)}</span></div>`).join('');
+    <div class="cat-row"><span>${esc(k)}</span><span class="cat-val">${fmt(v)}</span></div>`).join('');
 
   destroyChart('gastos');
   if (cs.length) {
@@ -831,7 +929,7 @@ function saveGasto() {
       showToast('✅ Gasto actualizado');
     }
   } else {
-    const newG = {id:nextId(STATE.gastos),fecha,descripcion:desc,monto};
+    const newG = {id:newId(STATE.gastos),fecha,descripcion:desc,monto};
     STATE.gastos.push(newG);
     fbSave('gastos', newG);
     showToast('✅ Gasto registrado');
@@ -860,23 +958,26 @@ function resetGastoForm() {
 //  STOCK / COMPRAS
 // ═══════════════════════════════════════════════════════════
 function renderStock() {
+  // La lista de compras respeta el mes elegido…
   const compras = filterByMes(STATE.compras);
-  const ventas  = filterByMes(STATE.ventas);
 
+  // …pero el stock es acumulado: todo lo comprado menos todo lo vendido.
+  // Solo se cuentan materiales que se compran (los que nunca se compraron,
+  // como desmonte o tierra de chacra, no tienen stock).
   const compradas={}, vendidas={};
-  compras.forEach(c=>{ const k=(c.agregado||'').toLowerCase().trim(); compradas[k]=(compradas[k]||0)+(+c.cantidad||0); });
-  ventas.forEach(v=>{ const k=(v.material||'').toLowerCase().trim(); vendidas[k]=(vendidas[k]||0)+(+v.cantComprada||0); });
-  const mats = [...new Set([...Object.keys(compradas),...Object.keys(vendidas)])].sort();
+  STATE.compras.forEach(c=>{ const k=normMaterial(c.agregado); compradas[k]=(compradas[k]||0)+(+c.cantidad||0); });
+  STATE.ventas.forEach(v=>{ const k=normMaterial(v.material); vendidas[k]=(vendidas[k]||0)+(+v.cantComprada||0); });
+  const mats = Object.keys(compradas).sort();
 
   document.getElementById('stock-cards').innerHTML = mats.map(m=>{
     const stock = (compradas[m]||0)-(vendidas[m]||0);
-    const lc = [...STATE.compras].filter(c=>(c.agregado||'').toLowerCase().trim()===m)
-               .sort((a,b)=>b.fecha.localeCompare(a.fecha))[0];
+    const lc = STATE.compras.filter(c=>normMaterial(c.agregado)===m && c.cantidad)
+               .sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''))[0];
     const cM3 = lc&&lc.cantidad ? (lc.costo/lc.cantidad).toFixed(1) : '—';
     const totalComp = compradas[m]||0;
     const totalVend = vendidas[m]||0;
     return `<div class="stock-card">
-      <div class="sc-name">${cap(m)}</div>
+      <div class="sc-name">${esc(cap(m))}</div>
       <div class="sc-qty ${stock<0?'neg':''}">${stock.toFixed(1)}</div>
       <div class="sc-unit">m³ estimados en stock</div>
       <div class="sc-meta">
@@ -887,7 +988,7 @@ function renderStock() {
     </div>`;
   }).join('');
 
-  const sorted = [...compras].sort((a,b)=>b.fecha.localeCompare(a.fecha));
+  const sorted = [...compras].sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));
   document.getElementById('compras-count').textContent = sorted.length;
   const total = compras.reduce((s,c)=>s+(+c.costo||0),0);
   document.getElementById('total-compras-sum').textContent = fmt(total);
@@ -905,7 +1006,7 @@ function renderStock() {
         return `<div class="compra-card-mobile">
           <div class="ccm-top">
             <div class="ccm-info">
-              <div class="ccm-nombre">${cap(c.agregado)}</div>
+              <div class="ccm-nombre">${esc(cap(c.agregado))}</div>
               <div class="ccm-fecha">${formatDate(c.fecha)}</div>
             </div>
             <div class="ccm-monto">${fmt(c.costo)}</div>
@@ -917,7 +1018,7 @@ function renderStock() {
             </div>
             <div class="ccm-actions">
               <button class="btn-ccm-edit" onclick="editCompra(${c.id})">✏️ Editar</button>
-              <button class="btn-ccm-del"  onclick="confirmDelete('compra',${c.id},'${cap(c.agregado)}')">🗑️ Eliminar</button>
+              <button class="btn-ccm-del"  onclick="confirmDelete('compra',${c.id})">🗑️ Eliminar</button>
             </div>
           </div>
         </div>`;
@@ -938,13 +1039,13 @@ function renderStock() {
       const cM3 = c.cantidad ? (c.costo/c.cantidad).toFixed(2) : '—';
       return `<tr>
         <td>${formatDate(c.fecha)}</td>
-        <td>${cap(c.agregado)}</td>
+        <td>${esc(cap(c.agregado))}</td>
         <td class="mono">${c.cantidad??'—'}</td>
         <td class="mono neg">${fmt(c.costo)}</td>
         <td class="mono">${cM3!=='—'?'S/'+cM3:'—'}</td>
         <td style="text-align:center">
           <button class="btn-icon" onclick="editCompra(${c.id})" title="Editar">✏️</button>
-          <button class="btn-icon del" onclick="confirmDelete('compra',${c.id},'${cap(c.agregado)}')" title="Eliminar">🗑️</button>
+          <button class="btn-icon del" onclick="confirmDelete('compra',${c.id})" title="Eliminar">🗑️</button>
         </td>
       </tr>`;
     }).join('') :
@@ -973,7 +1074,7 @@ function saveCompra() {
       showToast('✅ Compra actualizada');
     }
   } else {
-    const newC = {id:nextId(STATE.compras),fecha,agregado,cantidad,costo};
+    const newC = {id:newId(STATE.compras),fecha,agregado,cantidad,costo};
     STATE.compras.push(newC);
     fbSave('compras', newC);
     showToast('✅ Compra registrada');
@@ -1003,91 +1104,6 @@ function resetCompraForm() {
 }
 
 // ═══════════════════════════════════════════════════════════
-//  PRÉSTAMOS
-// ═══════════════════════════════════════════════════════════
-function renderPrestamos() {
-  const fin = calcFinancials();
-
-  document.getElementById('prestamos-list').innerHTML = STATE.prestamos.length ?
-    STATE.prestamos.map(p=>`
-    <div class="prestamo-card">
-      <div class="pc-info">
-        <div class="pc-nombre">${p.nombre}</div>
-        <div class="pc-fecha">📅 ${formatDate(p.fecha)}</div>
-      </div>
-      <div class="pc-actions">
-        <span class="pc-monto">${fmt(p.monto)}</span>
-        <button class="btn-icon" onclick="editPrestamo(${p.id})" title="Editar">✏️</button>
-        <button class="btn-icon del" onclick="confirmDelete('prestamo',${p.id},'${p.nombre}')" title="Eliminar">🗑️</button>
-      </div>
-    </div>`).join('') :
-    `<div style="text-align:center;padding:32px;color:var(--text3)">Sin préstamos registrados</div>`;
-
-  const restante = fin.totalPrestamos - (fin.descDiario * STATE.diasTrabajados);
-  const pct = fin.totalPrestamos>0 ?
-    Math.min(100,Math.max(0,((fin.totalPrestamos - Math.max(0,restante))/fin.totalPrestamos*100))) : 0;
-
-  document.getElementById('p-total-prestamos').textContent = fmt(fin.totalPrestamos);
-  document.getElementById('p-dias').value                  = STATE.diasTrabajados;
-  document.getElementById('p-desc-diario').textContent     = fmt(fin.descDiario);
-  document.getElementById('p-restante').textContent        = fmt(Math.max(0,restante));
-  document.getElementById('p-total-capital').textContent   = fmt(fin.totalGanancias);
-  document.getElementById('p-capital-favor').textContent   = fmt(fin.totalGanancias-fin.totalPrestamos);
-  document.getElementById('p-progress-bar').style.width    = pct+'%';
-  document.getElementById('p-progress-pct').textContent    = pct.toFixed(1)+'%';
-}
-
-function savePrestamo() {
-  const nombre = document.getElementById('p-nombre').value.trim()||'Préstamo';
-  const monto  = parseFloat(document.getElementById('p-monto').value);
-  const fecha  = document.getElementById('p-fecha').value||todayStr();
-  if (isNaN(monto)||monto<=0) { showToast('⚠️ Ingresa un monto válido','error'); return; }
-
-  if (STATE.editingPrestamo !== null) {
-    const idx = STATE.prestamos.findIndex(p=>p.id===STATE.editingPrestamo);
-    if (idx!==-1) {
-      STATE.prestamos[idx] = {...STATE.prestamos[idx],nombre,monto,fecha};
-      fbSave('prestamos', STATE.prestamos[idx]);
-      showToast('✅ Préstamo actualizado');
-    }
-  } else {
-    const newP = {id:nextId(STATE.prestamos),nombre,monto,fecha};
-    STATE.prestamos.push(newP);
-    fbSave('prestamos', newP);
-    showToast('✅ Préstamo añadido');
-  }
-  saveData(); closeModal('modal-prestamo'); renderPrestamos(); updateSidebarCapital();
-}
-
-function editPrestamo(id) {
-  const p = STATE.prestamos.find(x=>x.id===id); if(!p)return;
-  STATE.editingPrestamo = id;
-  document.getElementById('modal-prestamo-title').textContent = 'Editar Préstamo';
-  document.getElementById('p-nombre').value = p.nombre;
-  document.getElementById('p-monto').value  = p.monto;
-  document.getElementById('p-fecha').value  = p.fecha;
-  openModal('modal-prestamo');
-}
-
-function resetPrestamoForm() {
-  document.getElementById('p-nombre').value = '';
-  document.getElementById('p-monto').value  = '';
-  document.getElementById('p-fecha').value  = todayStr();
-  document.getElementById('modal-prestamo-title').textContent = 'Añadir Préstamo';
-}
-
-function saveDiasTrabajados() {
-  const val = parseInt(document.getElementById('p-dias').value)||26;
-  STATE.diasTrabajados = Math.max(1,Math.min(365,val));
-  saveData();
-  if (FB_ENABLED && typeof DB !== 'undefined') {
-    DB.saveConfig({ key:'settings', capitalInicial:STATE.capitalInicial, diasTrabajados:STATE.diasTrabajados, mesActivo:STATE.mesActivo });
-  }
-  renderPrestamos();
-  updateSidebarCapital();
-}
-
-// ═══════════════════════════════════════════════════════════
 //  RESUMEN
 // ═══════════════════════════════════════════════════════════
 function renderResumen() {
@@ -1103,9 +1119,9 @@ function renderResumen() {
     <div class="balance-row"><span>− Costos de venta</span><span class="mono neg">${fmt(fin.totalCostos)}</span></div>
     <div class="balance-row"><span>= Ganancias brutas</span><span class="mono pos">${fmt(fin.totalGanancias)}</span></div>
     <div class="balance-row"><span>− Gastos adicionales</span><span class="mono neg">${fmt(fin.totalGastos)}</span></div>
-    <div class="balance-row"><span>− Compra de agregados</span><span class="mono neg">${fmt(fin.totalCompras)}</span></div>
-    <div class="balance-row"><span>− Préstamos pendientes</span><span class="mono neg">${fmt(fin.totalPrestamos)}</span></div>
-    <div class="balance-row total-row"><span>💎 Capital Actual</span><span class="mono ${fin.capitalActual>=0?'pos':'neg'}">${fmt(fin.capitalActual)}</span></div>
+    <div class="balance-row"><span>= Ganancia neta del período</span><span class="mono ${fin.gananciaNeta>=0?'pos':'neg'}">${fmt(fin.gananciaNeta)}</span></div>
+    <div class="balance-row total-row"><span>💎 Capital Actual <small style="color:var(--text3)">(inicial + ganancias − gastos, todo el tiempo)</small></span><span class="mono ${fin.capitalActual>=0?'pos':'neg'}">${fmt(fin.capitalActual)}</span></div>
+    <div class="balance-row"><span>📦 Compra de agregados <small style="color:var(--text3)">(ya incluida en costos de venta)</small></span><span class="mono">${fmt(fin.totalCompras)}</span></div>
     <div class="balance-row"><span>⏳ Pendiente de cobro</span><span class="mono" style="color:var(--yellow)">${fmt(fin.pendiente)}</span></div>`;
 
   // Comparativa por mes
@@ -1114,12 +1130,10 @@ function renderResumen() {
     const rows = meses.map(m=>{
       const vM = STATE.ventas.filter(v=>(v.fecha||'').startsWith(m));
       const gM = STATE.gastos.filter(g=>(g.fecha||'').startsWith(m));
-      const cM = STATE.compras.filter(c=>(c.fecha||'').startsWith(m));
       const ganancias = vM.reduce((s,v)=>s+(+v.ganancia||0),0);
       const gastos2   = gM.reduce((s,g)=>s+(+g.monto||0),0);
-      const compras2  = cM.reduce((s,c)=>s+(+c.costo||0),0);
       const ventas2   = vM.reduce((s,v)=>s+(+v.totalVenta||0),0);
-      const neto      = ganancias - gastos2 - compras2;
+      const neto      = ganancias - gastos2;
       return `<div class="balance-row">
         <span>${labelMes(m)} <small style="color:var(--text3)">(${vM.length} pedidos)</small></span>
         <div style="text-align:right">
@@ -1141,7 +1155,7 @@ function renderResumen() {
     .sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v],i)=>`
     <div class="rank-item">
       <div class="rank-n">${i+1}</div>
-      <div class="rank-name">${k}</div>
+      <div class="rank-name">${esc(k)}</div>
       <div class="rank-val">${fmt(v)}</div>
     </div>`).join('');
 
@@ -1152,7 +1166,7 @@ function renderResumen() {
     .sort((a,b)=>b[1]-a[1]).slice(0,8).map(([k,v],i)=>`
     <div class="rank-item">
       <div class="rank-n">${i+1}</div>
-      <div class="rank-name">${k}</div>
+      <div class="rank-name">${esc(k)}</div>
       <div class="rank-val">${fmt(v)}</div>
     </div>`).join('');
 
@@ -1179,76 +1193,29 @@ function renderResumen() {
 // ═══════════════════════════════════════════════════════════
 function renderConfig() {
   document.getElementById('cfg-capital').value = STATE.capitalInicial;
-  document.getElementById('cfg-dias').value    = STATE.diasTrabajados;
-  const fbUrl = localStorage.getItem('fb_url')||'';
-  document.getElementById('cfg-firebase-url').value = fbUrl;
   const badge = document.getElementById('firebase-badge');
-  badge.textContent = FB_ENABLED ? '✅ Conectado' : (fbUrl?'⚠️ No verificado':'Sin configurar');
+  badge.textContent = FB_ENABLED ? '✅ Conectado' : '⚠️ Sin conexión';
   badge.className   = `badge-status ${FB_ENABLED?'ok':''}`;
+  updatePendientesUI();
 }
 
 function saveConfig() {
   const cap  = parseFloat(document.getElementById('cfg-capital').value);
-  const dias = parseInt(document.getElementById('cfg-dias').value);
-  if (!isNaN(cap)&&cap>=0) STATE.capitalInicial = cap;
-  if (!isNaN(dias)&&dias>0) STATE.diasTrabajados = dias;
+  if (isNaN(cap) || cap < 0) { showToast('⚠️ Capital inválido','error'); return; }
+  STATE.capitalInicial = cap;
   saveData();
-  if (FB_ENABLED && typeof DB !== 'undefined') {
-    DB.saveConfig({ key:'settings', capitalInicial:STATE.capitalInicial, diasTrabajados:STATE.diasTrabajados, mesActivo:STATE.mesActivo });
-  }
+  queueSync({kind:'put', table:'config', record:configRecord()});
   updateSidebarCapital();
   showToast('✅ Configuración guardada');
-}
-
-function saveFirebaseUrl() {
-  const url = document.getElementById('cfg-firebase-url').value.trim().replace(/\/$/,'');
-  if (!url) { showToast('⚠️ Ingresa la URL de Firebase','error'); return; }
-  if (typeof DB !== 'undefined') {
-    DB.setFirebaseUrl(url);
-  } else {
-    localStorage.setItem('fb_url',url);
-    showToast('✅ URL guardada. Recargando...','success');
-    setTimeout(()=>location.reload(),1200);
-  }
-}
-
-async function testFirebaseConnection() {
-  const url = document.getElementById('cfg-firebase-url').value.trim().replace(/\/$/,'');
-  const box = document.getElementById('firebase-status-box');
-  box.style.display='block';
-  box.className='firebase-status-box';
-  box.textContent='🟡 Probando conexión...';
-  if (!url) { box.textContent='⚠️ Ingresa la URL primero'; box.className='firebase-status-box err'; return; }
-  try {
-    const res = await fetch(`${url}/config.json`);
-    if (res.ok) {
-      box.textContent='✅ Conexión exitosa con Firebase';
-      box.className='firebase-status-box ok';
-    } else {
-      box.textContent=`⚠️ Error HTTP ${res.status} — Verifica la URL y las reglas de seguridad`;
-      box.className='firebase-status-box err';
-    }
-  } catch(e) {
-    box.textContent='❌ No se pudo conectar. Verifica la URL y tu conexión a internet.';
-    box.className='firebase-status-box err';
-  }
-}
-
-function clearFirebaseUrl() {
-  localStorage.removeItem('fb_url');
-  showToast('🔌 Firebase desconectado');
-  setTimeout(()=>location.reload(),1000);
 }
 
 function exportarDatos() {
   const data = {
     exportDate: new Date().toISOString(),
     capitalInicial: STATE.capitalInicial,
-    diasTrabajados: STATE.diasTrabajados,
     ventas:   STATE.ventas,
     gastos:   STATE.gastos,
     compras:  STATE.compras,
-    prestamos:STATE.prestamos,
   };
   const blob = new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
   const a = document.createElement('a');
@@ -1265,12 +1232,18 @@ function importarDatos(evt) {
   reader.onload = e => {
     try {
       const data = JSON.parse(e.target.result);
-      if (data.ventas)    STATE.ventas    = data.ventas;
-      if (data.gastos)    STATE.gastos    = data.gastos;
-      if (data.compras)   STATE.compras   = data.compras;
-      if (data.prestamos) STATE.prestamos = data.prestamos;
-      if (data.capitalInicial) STATE.capitalInicial = data.capitalInicial;
-      if (data.diasTrabajados) STATE.diasTrabajados = data.diasTrabajados;
+      if (!TABLES.some(t => Array.isArray(data[t]))) throw new Error('formato');
+      if (!confirm('Esto reemplaza los datos actuales (también en Firebase) por los del archivo. ¿Continuar?')) return;
+      TABLES.forEach(t => {
+        if (Array.isArray(data[t])) {
+          STATE[t] = data[t];
+          queueSync({kind:'replace', table:t, records:STATE[t]});
+        }
+      });
+      if (data.capitalInicial != null) {
+        STATE.capitalInicial = +data.capitalInicial || 0;
+        queueSync({kind:'put', table:'config', record:configRecord()});
+      }
       saveData();
       renderMesSwitcher();
       switchTab('dashboard');
@@ -1284,7 +1257,13 @@ function importarDatos(evt) {
 }
 
 function resetLocalData() {
-  if (!confirm('¿Seguro que deseas limpiar todos los datos locales? Se restaurarán los datos originales.')) return;
+  if (!FB_ENABLED) {
+    showToast('⚠️ Sin conexión a Firebase: no se puede recargar ahora', 'error'); return;
+  }
+  if (OUTBOX.length) {
+    showToast('⏳ Hay cambios sin subir todavía. Espera a que se suban.', 'error'); return;
+  }
+  if (!confirm('¿Volver a cargar todos los datos desde Firebase?')) return;
   localStorage.removeItem(LS_KEY);
   location.reload();
 }
@@ -1292,8 +1271,13 @@ function resetLocalData() {
 // ═══════════════════════════════════════════════════════════
 //  ELIMINAR
 // ═══════════════════════════════════════════════════════════
-function confirmDelete(type, id, label='') {
-  const names = {venta:'pedido',gasto:'gasto',compra:'compra',prestamo:'préstamo'};
+function confirmDelete(type, id) {
+  const names = {venta:'pedido',gasto:'gasto',compra:'compra'};
+  let label = '';
+  if (type==='venta')  { const v=STATE.ventas.find(x=>x.id===id);  if(v) label=`Pedido #${numerosPedido().get(id)} – ${cap(v.cliente)||'?'}`; }
+  if (type==='gasto')  { const g=STATE.gastos.find(x=>x.id===id);  if(g) label=cap(g.descripcion); }
+  if (type==='compra') { const c=STATE.compras.find(x=>x.id===id); if(c) label=cap(c.agregado); }
+  label = esc(label);
   document.getElementById('confirm-msg').innerHTML =
     `¿Eliminar ${names[type]||'registro'} <strong>${label||('#'+id)}</strong>?<br>
      <small style="color:var(--text3)">Esta acción no se puede deshacer.</small>`;
@@ -1301,19 +1285,17 @@ function confirmDelete(type, id, label='') {
   document.getElementById('confirm-delete-btn').onclick = () => doDelete(type,id);
 }
 
-async function doDelete(type, id) {
+function doDelete(type, id) {
   if (type==='venta')    STATE.ventas    = STATE.ventas.filter(v=>v.id!==id);
   if (type==='gasto')    STATE.gastos    = STATE.gastos.filter(g=>g.id!==id);
   if (type==='compra')   STATE.compras   = STATE.compras.filter(c=>c.id!==id);
-  if (type==='prestamo') STATE.prestamos = STATE.prestamos.filter(p=>p.id!==id);
-  await fbDelete(type==='venta'?'ventas':type==='gasto'?'gastos':type==='compra'?'compras':'prestamos', id);
+  fbDelete(type==='venta'?'ventas':type==='gasto'?'gastos':'compras', id);
   saveData();
   closeModal('modal-confirm');
   showToast('🗑️ Registro eliminado');
   if (type==='venta')    renderVentas();
   if (type==='gasto')    renderGastos();
   if (type==='compra')   renderStock();
-  if (type==='prestamo') renderPrestamos();
   updateSidebarCapital();
   renderMesSwitcher();
 }
@@ -1335,11 +1317,10 @@ function updateSidebarCapital() {
 function openModal(id)  { document.getElementById(id).classList.remove('hidden'); }
 function closeModal(id) {
   document.getElementById(id).classList.add('hidden');
-  STATE.editingVenta=STATE.editingGasto=STATE.editingCompra=STATE.editingPrestamo=null;
+  STATE.editingVenta=STATE.editingGasto=STATE.editingCompra=null;
   if (id==='modal-venta')    resetVentaForm();
   if (id==='modal-gasto')    resetGastoForm();
   if (id==='modal-compra')   resetCompraForm();
-  if (id==='modal-prestamo') resetPrestamoForm();
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1379,6 +1360,8 @@ function init() {
 
   // 2. Cargar datos
   loadData();
+  loadOutbox();
+  resetVentaForm(); resetGastoForm(); resetCompraForm();
 
   // 3. Fecha sidebar
   const dateEl = document.getElementById('sidebar-date');
@@ -1396,17 +1379,15 @@ function init() {
   // 5. Cerrar modal al click fuera
   document.querySelectorAll('.modal-overlay').forEach(ov => {
     ov.addEventListener('click', e => {
-      if (e.target === ov) {
-        ov.classList.add('hidden');
-        STATE.editingVenta = STATE.editingGasto = STATE.editingCompra = STATE.editingPrestamo = null;
-      }
+      // Cerrar igual que con "Cancelar" (limpia el formulario y sale del modo editar)
+      if (e.target === ov) closeModal(ov.id);
     });
   });
 
   // 6. ESC cierra modales
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape')
-      document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => m.classList.add('hidden'));
+      document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => closeModal(m.id));
   });
 
   // 7. Renderizar dashboard con datos locales
@@ -1440,4 +1421,4 @@ window.addEventListener('resize', () => {
   if (stockTab && !stockTab.classList.contains('hidden')) {
     renderStock();
   }
-});
+});

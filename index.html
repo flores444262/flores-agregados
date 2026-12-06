@@ -61,10 +61,6 @@
           <svg viewBox="0 0 24 24"><path d="M20 6h-2.18c.07-.44.18-.88.18-1.33C18 2.57 15.43 0 12.27 0c-1.43 0-2.8.58-3.84 1.62L7 3H4c-1.1 0-2 .9-2 2v15c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zM12.27 2c1.93 0 3.73 1.57 3.73 2.67 0 .24-.04.47-.09.69l-.02.08A1.35 1.35 0 0114.6 6H9.39l.52-.55C10.77 4.5 11.5 2 12.27 2z"/></svg>
           <span>Stock / Compras</span>
         </button>
-        <button class="nav-item" data-tab="prestamos">
-          <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z"/></svg>
-          <span>Préstamos</span>
-        </button>
         <button class="nav-item" data-tab="resumen">
           <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
           <span>Resumen General</span>
@@ -364,48 +360,6 @@
           </div>
         </div><!-- /stock -->
 
-        <!-- ───── PRÉSTAMOS ───── -->
-        <div class="tab-pane hidden" id="tab-prestamos">
-          <div class="pane-header">
-            <div>
-              <h2>Control de Préstamos</h2>
-              <p class="pane-sub">Seguimiento de deudas y amortización</p>
-            </div>
-            <button class="btn-primary" onclick="openModal('modal-prestamo')">
-              <svg viewBox="0 0 24 24" width="16" height="16"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" fill="currentColor"/></svg>
-              Añadir Préstamo
-            </button>
-          </div>
-
-          <div class="two-col-layout">
-            <div class="col-main">
-              <div class="prestamos-list" id="prestamos-list"></div>
-            </div>
-            <div class="col-side">
-              <div class="side-card prestamo-summary-card">
-                <h4>Resumen de Deuda</h4>
-                <div class="sum-row"><span>Total Préstamos</span><strong id="p-total-prestamos">S/ 0.00</strong></div>
-                <div class="sum-row"><span>Días Trabajados</span>
-                  <strong>
-                    <input type="number" id="p-dias" class="dias-input" min="1" max="31" onchange="saveDiasTrabajados()" />
-                  </strong>
-                </div>
-                <div class="sum-row"><span>Descuento Diario</span><strong id="p-desc-diario">S/ 0.00</strong></div>
-                <div class="sum-row highlight-row"><span>Restante a pagar</span><strong id="p-restante" class="red">S/ 0.00</strong></div>
-                <div class="sum-row"><span>Ganancias acumuladas</span><strong id="p-total-capital" class="green">S/ 0.00</strong></div>
-                <div class="sum-row"><span>Capital a favor</span><strong id="p-capital-favor" class="teal">S/ 0.00</strong></div>
-              </div>
-              <div class="side-card">
-                <h4>Progreso de Pago</h4>
-                <div class="prog-wrap">
-                  <div class="prog-bar"><div class="prog-fill" id="p-progress-bar"></div></div>
-                  <div class="prog-pct" id="p-progress-pct">0%</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div><!-- /prestamos -->
-
         <!-- ───── RESUMEN ───── -->
         <div class="tab-pane hidden" id="tab-resumen">
           <div class="pane-header">
@@ -444,7 +398,7 @@
           <div class="pane-header">
             <div>
               <h2>Configuración</h2>
-              <p class="pane-sub">Ajustes del sistema y conexión Firebase</p>
+              <p class="pane-sub">Ajustes del sistema y sincronización</p>
             </div>
           </div>
 
@@ -457,10 +411,6 @@
                   <label>Capital Inicial (S/)</label>
                   <input type="number" id="cfg-capital" class="inp" step="100" min="0" placeholder="3000" />
                 </div>
-                <div class="form-group">
-                  <label>Días Trabajados (para cálculo préstamos)</label>
-                  <input type="number" id="cfg-dias" class="inp" step="1" min="1" max="31" placeholder="26" />
-                </div>
                 <button class="btn-primary" onclick="saveConfig()">Guardar Configuración</button>
               </div>
             </div>
@@ -471,32 +421,8 @@
                 <h3>🔥 Firebase Realtime Database</h3>
                 <span class="badge-status" id="firebase-badge">No configurado</span>
               </div>
-              <p class="config-desc">Conecta Firebase para sincronizar datos en tiempo real desde cualquier dispositivo. Tus datos siempre estarán respaldados en la nube.</p>
-
-              <div class="firebase-steps">
-                <div class="step"><span class="step-n">1</span><span>Ve a <strong>console.firebase.google.com</strong> y crea un proyecto</span></div>
-                <div class="step"><span class="step-n">2</span><span>Entra a <strong>Realtime Database → Crear base de datos</strong></span></div>
-                <div class="step"><span class="step-n">3</span><span>Elige <strong>Modo de prueba</strong> para comenzar</span></div>
-                <div class="step"><span class="step-n">4</span><span>Copia la URL (termina en <code>.firebaseio.com</code>)</span></div>
-                <div class="step"><span class="step-n">5</span><span>Pégala abajo y guarda</span></div>
-              </div>
-
-              <div class="form-group" style="margin-top:16px">
-                <label>URL de Firebase Realtime Database</label>
-                <input type="url" id="cfg-firebase-url" class="inp" placeholder="https://tu-proyecto-default-rtdb.firebaseio.com" />
-              </div>
-              <div class="firebase-actions">
-                <button class="btn-primary" onclick="saveFirebaseUrl()">
-                  🔥 Conectar Firebase
-                </button>
-                <button class="btn-ghost" onclick="testFirebaseConnection()">
-                  🧪 Probar Conexión
-                </button>
-                <button class="btn-danger-outline" onclick="clearFirebaseUrl()">
-                  Desconectar
-                </button>
-              </div>
-              <div class="firebase-status-box" id="firebase-status-box" style="display:none"></div>
+              <p class="config-desc">Los datos se guardan en este dispositivo y se sincronizan con Firebase cuando hay internet. Lo que anotes sin conexión se sube solo cuando vuelva la señal.</p>
+              <p class="config-desc" id="firebase-pendientes"></p>
             </div>
 
             <!-- Exportar / Importar -->
@@ -517,7 +443,7 @@
               <div class="card-header"><h3>⚠️ Zona de Riesgo</h3></div>
               <p class="config-desc">Acciones irreversibles. Úsalas con precaución.</p>
               <div class="danger-actions">
-                <button class="btn-danger-outline" onclick="resetLocalData()">🗑️ Limpiar datos locales</button>
+                <button class="btn-danger-outline" onclick="resetLocalData()">🔄 Volver a cargar desde Firebase</button>
               </div>
             </div>
           </div>
@@ -703,36 +629,6 @@
     </div>
   </div>
 
-  <!-- MODAL PRÉSTAMO -->
-  <div class="modal-overlay hidden" id="modal-prestamo">
-    <div class="modal modal-sm">
-      <div class="modal-head">
-        <h3 id="modal-prestamo-title">Añadir Préstamo</h3>
-        <button class="modal-x" onclick="closeModal('modal-prestamo')">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-grid">
-          <div class="fg span-full">
-            <label>Nombre / Descripción</label>
-            <input type="text" id="p-nombre" class="inp" placeholder="ej: Banco BCP, Préstamo familiar..." />
-          </div>
-          <div class="fg">
-            <label>Monto (S/) *</label>
-            <input type="number" id="p-monto" class="inp" step="0.01" min="0" required />
-          </div>
-          <div class="fg">
-            <label>Fecha Inicio</label>
-            <input type="date" id="p-fecha" class="inp" />
-          </div>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button class="btn-ghost" onclick="closeModal('modal-prestamo')">Cancelar</button>
-        <button class="btn-primary" onclick="savePrestamo()">Guardar Préstamo</button>
-      </div>
-    </div>
-  </div>
-
   <!-- MODAL CONFIRMAR ELIMINAR -->
   <div class="modal-overlay hidden" id="modal-confirm">
     <div class="modal modal-xs">
@@ -754,7 +650,7 @@
   <div class="toast hidden" id="toast"></div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
-  <script src="db.js?v=10"></script>
-  <script src="app.js?v=10"></script>
+  <script src="db.js?v=11"></script>
+  <script src="app.js?v=11"></script>
 </body>
-</html>
+</html>
