@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#0f172a">
+<title>Mi Libreta de Voz</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --card2: #273449; --txt: #e2e8f0; --muted: #94a3b8;
+    --accent: #22c55e; --rec: #ef4444; --border: #334155;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--txt); padding-bottom: 40px; }
+  header { padding: 18px 16px 8px; max-width: 760px; margin: auto; }
+  h1 { margin: 0; font-size: 1.4rem; }
+  .sub { color: var(--muted); font-size: .9rem; margin-top: 2px; }
+  main { max-width: 760px; margin: auto; padding: 0 16px; }
+
+  .recorder { background: var(--card); border-radius: 18px; padding: 20px; text-align: center; margin: 12px 0; }
+  #micBtn { width: 110px; height: 110px; border-radius: 50%; border: none; cursor: pointer;
+    background: var(--accent); color: #fff; font-size: 46px; box-shadow: 0 6px 24px #0006;
+    transition: transform .15s, background .2s; }
+  #micBtn:active { transform: scale(.95); }
+  #micBtn.rec { background: var(--rec); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 #ef444499} 70%{box-shadow:0 0 0 22px #ef444400} 100%{box-shadow:0 0 0 0 #ef444400} }
+  #status { margin-top: 10px; color: var(--muted); min-height: 1.2em; }
+  #live { margin-top: 10px; min-height: 1.4em; font-size: 1.05rem; }
+  #live .interim { color: var(--muted); }
+  .type-row { display: flex; gap: 8px; margin-top: 14px; }
+  .type-row input { flex: 1; }
+  input, select, textarea { background: var(--card2); color: var(--txt); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; font-size: 1rem; font-family: inherit; }
+  button.btn { background: var(--card2); color: var(--txt); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 14px; font-size: .95rem; cursor: pointer; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 12px 0; }
+  .stat { background: var(--card); border-radius: 12px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 1.15rem; }
+  .stat span { color: var(--muted); font-size: .8rem; }
+
+  .tools { display: flex; gap: 8px; margin: 12px 0 6px; }
+  .tools input { flex: 1; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 6px 0 10px; }
+  .chip { white-space: nowrap; border: 1px solid var(--border); background: var(--card); color: var(--txt);
+    border-radius: 999px; padding: 6px 12px; font-size: .88rem; cursor: pointer; }
+  .chip.on { background: var(--txt); color: var(--bg); }
+
+  .day { margin-top: 18px; color: var(--muted); font-size: .85rem; text-transform: uppercase; letter-spacing: .05em; }
+  .note { background: var(--card); border-radius: 14px; padding: 12px 14px; margin-top: 8px;
+    border-left: 4px solid var(--c, var(--muted)); }
+  .note.done .text { text-decoration: line-through; opacity: .55; }
+  .note .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .8rem; color: var(--muted); }
+  .note .text { margin: 6px 0 4px; font-size: 1.02rem; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+  .note .tag { color: var(--c); font-weight: 600; }
+  .note .money { font-weight: 700; color: var(--txt); }
+  .note .acts { display: flex; gap: 4px; }
+  .note .acts button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 1rem; padding: 2px 5px; }
+  .note select { padding: 2px 6px; font-size: .8rem; border-radius: 6px; }
+  .empty { text-align: center; color: var(--muted); padding: 30px 0; }
+  footer { max-width: 760px; margin: 28px auto 0; padding: 0 16px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .warn { background: #422006; color: #fde68a; border-radius: 10px; padding: 10px; margin-top: 12px; font-size: .9rem; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎙️ Mi Libreta de Voz</h1>
+  <div class="sub" id="today"></div>
+</header>
+
+<main>
+  <section class="recorder">
+    <button id="micBtn" title="Hablar">🎤</button>
+    <div id="status">Toca el micrófono y habla</div>
+    <div id="live"></div>
+    <div class="warn" id="noSpeech">Este navegador no reconoce voz. Usa Chrome o Edge (en el celular, Chrome). Mientras tanto puedes escribir abajo.</div>
+    <div class="type-row">
+      <input id="typeInput" placeholder="…o escribe aquí y presiona Enter">
+      <button class="btn primary" id="typeBtn">Guardar</button>
+    </div>
+  </section>
+
+  <section class="summary" id="summary"></section>
+
+  <div class="tools">
+    <input id="search" placeholder="🔎 Buscar en mis notas…">
+  </div>
+  <div class="chips" id="chips"></div>
+
+  <section id="list"></section>
+</main>
+
+<footer>
+  <button class="btn" id="exportTxt">📄 Descargar en texto</button>
+  <button class="btn" id="exportJson">💾 Copia de seguridad</button>
+  <button class="btn" id="importJson">📥 Restaurar copia</button>
+  <input type="file" id="fileIn" accept=".json" hidden>
+</footer>
+
+<script>
+// ---------- Categorías y reglas para ordenar solo ----------
+const CATS = {
+  gasto:        { name: 'Gastos',        icon: '💸', color: '#f97316' },
+  venta:        { name: 'Ventas / Plata', icon: '💰', color: '#22c55e' },
+  tarea:        { name: 'Pendientes',    icon: '✅', color: '#3b82f6' },
+  recordatorio: { name: 'Recordatorios', icon: '⏰', color: '#eab308' },
+  idea:         { name: 'Ideas',         icon: '💡', color: '#a855f7' },
+  contacto:     { name: 'Contactos',     icon: '📞', color: '#14b8a6' },
+  nota:         { name: 'Notas',         icon: '📝', color: '#94a3b8' },
+};
+
+// Orden importa: la primera regla que coincide gana.
+const RULES = [
+  ['gasto',        /\b(gast[eéoa]\w*|pagu[eé]|pag[oó]|compr[eé]|cost[oó]|tanque[eéoó]|tanquear|gasolina|acpm|diesel|peaje|almuerzo|arreglo|repuesto|factura|recibo|n[oó]mina|le di)\b/i],
+  ['venta',        /\b(vend[ií]\w*|venta|cobr[eé]|cobrar|me pag\w*|abon\w*|me deben|debe|fiad\w*|ingres\w*|recib[ií])\b/i],
+  ['recordatorio', /\b(recu[eé]rd\w*|record\w*|no olvid\w*|no se me olvide|ma[nñ]ana|pasado ma[nñ]ana|el (lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)|a las \d|cita|reuni[oó]n|cumplea[nñ]os)\b/i],
+  ['tarea',        /\b(tengo que|hay que|toca|pendiente|debo|necesito|falta|llamar a|llevar|traer|hacer|revisar|conseguir|comprar)\b/i],
+  ['contacto',     /(\b(n[uú]mero|tel[eé]fono|celular|whatsapp|contacto)\b|\b3\d{2}[\s-]?\d{3}[\s-]?\d{4}\b)/i],
+  ['idea',         /\b(idea|se me ocurri[oó]|ser[ií]a bueno|podr[ií]a(mos)?|y si|pensando)\b/i],
+];
+
+// \b de JavaScript no entiende tildes ("vendí", "tanqueé"): usamos un límite de palabra que sí.
+const fixB = re => new RegExp(re.source.replace(/\\w/g, '\\p{L}').replace(/\\b/g, '(?:(?<![\\p{L}\\d])|(?![\\p{L}\\d]))'), 'iu');
+RULES.forEach(r => r[1] = fixB(r[1]));
+
+function classify(text) {
+  for (const [cat, re] of RULES) if (re.test(text)) return cat;
+  return 'nota';
+}
+
+// Saca montos de plata: "50 mil", "50.000", "$1.200.000", "1,5 millones", "un millón"
+function extractAmount(text) {
+  const t = text.toLowerCase();
+  let m = t.match(/(\d+(?:[.,]\d+)?)\s*(millones|mill[oó]n|palos?|mil|lucas?|k)\b/);
+  if (m) {
+    const n = parseFloat(m[1].replace(',', '.'));
+    const mult = /mill|palo/.test(m[2]) ? 1e6 : 1e3;
+    return Math.round(n * mult);
+  }
+  if (/\b(un|1) mill[oó]n\b/.test(t)) return 1e6;
+  if (/\bmil pesos\b/.test(t)) return 1000;
+  m = t.match(/\$\s*(\d{1,3}(?:[.,]\d{3})+|\d+)/) || t.match(/\b(\d{1,3}(?:[.,]\d{3})+)\b/);
+  if (m) return parseInt(m[1].replace(/[.,]/g, ''), 10);
+  m = t.match(/\b(\d{4,})\s*(pesos)?\b/);
+  if (m && !/^3\d{9}$/.test(m[1])) return parseInt(m[1], 10);
+  return null;
+}
+
+const fmt = n => '$' + n.toLocaleString('es-CO');
+
+// ---------- Guardado ----------
+const KEY = 'libreta_voz_notas_v1';
+let notes = JSON.parse(localStorage.getItem(KEY) || '[]');
+const save = () => localStorage.setItem(KEY, JSON.stringify(notes));
+
+function addNote(text) {
+  text = text.trim();
+  if (!text) return;
+  text = text.charAt(0).toUpperCase() + text.slice(1);
+  const cat = classify(text);
+  const amount = (cat === 'gasto' || cat === 'venta') ? extractAmount(text) : null;
+  notes.unshift({ id: Date.now() + '' + Math.random().toString(36).slice(2, 6), text, cat, amount, ts: Date.now(), done: false });
+  save(); render();
+  flash(`Guardado en ${CATS[cat].icon} ${CATS[cat].name}${amount ? ' · ' + fmt(amount) : ''}`);
+}
+
+// ---------- Voz ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const micBtn = document.getElementById('micBtn');
+const statusEl = document.getElementById('status');
+const liveEl = document.getElementById('live');
+let rec = null, recording = false, finalText = '';
+
+if (!SR) {
+  document.getElementById('noSpeech').style.display = 'block';
+  micBtn.disabled = true; micBtn.style.opacity = .4;
+} else {
+  rec = new SR();
+  rec.lang = 'es-CO';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = e => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finalText += r[0].transcript + ' ';
+      else interim += r[0].transcript;
+    }
+    liveEl.innerHTML = esc(finalText) + '<span class="interim">' + esc(interim) + '</span>';
+  };
+  rec.onerror = e => {
+    const msg = { 'not-allowed': 'Dale permiso al micrófono para poder escucharte', 'no-speech': 'No te escuché, intenta otra vez', 'network': 'El dictado necesita internet' }[e.error];
+    if (msg) statusEl.textContent = msg;
+  };
+  rec.onend = () => {
+    // En celular a veces se corta solo: si seguimos grabando, reiniciamos.
+    if (recording) { try { rec.start(); } catch (_) {} return; }
+    micBtn.classList.remove('rec');
+    if (finalText.trim()) addNote(finalText);
+    finalText = ''; liveEl.innerHTML = '';
+  };
+  micBtn.onclick = () => {
+    if (!recording) {
+      recording = true; finalText = '';
+      micBtn.classList.add('rec');
+      statusEl.textContent = 'Te escucho… toca otra vez para guardar';
+      try { rec.start(); } catch (_) {}
+    } else {
+      recording = false;
+      statusEl.textContent = 'Guardando…';
+      rec.stop();
+    }
+  };
+}
+
+function flash(msg) {
+  statusEl.textContent = msg;
+  clearTimeout(flash.t);
+  flash.t = setTimeout(() => statusEl.textContent = 'Toca el micrófono y habla', 3500);
+}
+
+// Escribir a mano
+const typeInput = document.getElementById('typeInput');
+document.getElementById('typeBtn').onclick = () => { addNote(typeInput.value); typeInput.value = ''; };
+typeInput.addEventListener('keydown', e => { if (e.key === 'Enter') { addNote(typeInput.value); typeInput.value = ''; } });
+
+// ---------- Pantalla ----------
+let filter = 'todas', query = '';
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const dayKey = ts => new Date(ts).toDateString();
+
+function dayLabel(ts) {
+  const d = new Date(ts), now = new Date();
+  const y = new Date(); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return 'Hoy';
+  if (d.toDateString() === y.toDateString()) return 'Ayer';
+  return d.toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+}
+
+function renderSummary() {
+  const today = notes.filter(n => dayKey(n.ts) === dayKey(Date.now()));
+  const sum = c => today.filter(n => n.cat === c && n.amount).reduce((a, n) => a + n.amount, 0);
+  const pend = notes.filter(n => (n.cat === 'tarea' || n.cat === 'recordatorio') && !n.done).length;
+  document.getElementById('summary').innerHTML = `
+    <div class="stat"><b>${today.length}</b><span>notas hoy</span></div>
+    <div class="stat"><b>${fmt(sum('gasto'))}</b><span>gastado hoy</span></div>
+    <div class="stat"><b>${fmt(sum('venta'))}</b><span>entró hoy</span></div>
+    <div class="stat"><b>${pend}</b><span>pendientes</span></div>`;
+}
+
+function renderChips() {
+  const counts = {};
+  notes.forEach(n => counts[n.cat] = (counts[n.cat] || 0) + 1);
+  const opts = [['todas', '📚 Todas', notes.length], ['pendientes', '⏳ Sin hacer', null],
+    ...Object.entries(CATS).filter(([k]) => counts[k]).map(([k, c]) => [k, c.icon + ' ' + c.name, counts[k]])];
+  document.getElementById('chips').innerHTML = opts.map(([k, label, c]) =>
+    `<button class="chip ${filter === k ? 'on' : ''}" data-f="${k}">${label}${c != null ? ' · ' + c : ''}</button>`).join('');
+}
+
+function render() {
+  renderSummary(); renderChips();
+  const q = query.toLowerCase();
+  const list = notes.filter(n =>
+    (filter === 'todas' || n.cat === filter || (filter === 'pendientes' && ['tarea', 'recordatorio'].includes(n.cat) && !n.done)) &&
+    (!q || n.text.toLowerCase().includes(q)));
+  const el = document.getElementById('list');
+  if (!list.length) { el.innerHTML = `<div class="empty">${notes.length ? 'Nada por aquí con ese filtro.' : 'Aún no hay notas. ¡Dale al micrófono y cuéntame tu día!'}</div>`; return; }
+  let html = '', last = '';
+  for (const n of list) {
+    const dk = dayKey(n.ts);
+    if (dk !== last) { html += `<div class="day">${dayLabel(n.ts)}</div>`; last = dk; }
+    const c = CATS[n.cat];
+    const hora = new Date(n.ts).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+    const checkable = n.cat === 'tarea' || n.cat === 'recordatorio';
+    html += `<div class="note ${n.done ? 'done' : ''}" style="--c:${c.color}" data-id="${n.id}">
+      <div class="top">
+        <span><span class="tag">${c.icon} ${c.name}</span> · ${hora}${n.amount ? ' · <span class="money">' + fmt(n.amount) + '</span>' : ''}</span>
+        <span class="acts">
+          ${checkable ? `<button data-a="done" title="Marcar hecho">${n.done ? '↩️' : '✔️'}</button>` : ''}
+          <select data-a="cat" title="Cambiar categoría">${Object.entries(CATS).map(([k, x]) => `<option value="${k}" ${k === n.cat ? 'selected' : ''}>${x.icon}</option>`).join('')}</select>
+          <button data-a="edit" title="Editar">✏️</button>
+          <button data-a="del" title="Borrar">🗑️</button>
+        </span>
+      </div>
+      <div class="text">${esc(n.text)}</div>
+    </div>`;
+  }
+  el.innerHTML = html;
+}
+
+document.getElementById('chips').onclick = e => { const f = e.target.dataset.f; if (f) { filter = f; render(); } };
+document.getElementById('search').oninput = e => { query = e.target.value; render(); };
+
+const listEl = document.getElementById('list');
+listEl.addEventListener('click', e => {
+  const a = e.target.dataset.a; if (!a || a === 'cat') return;
+  const id = e.target.closest('.note').dataset.id;
+  const n = notes.find(x => x.id === id);
+  if (a === 'done') n.done = !n.done;
+  if (a === 'del' && confirm('¿Borrar esta nota?')) notes = notes.filter(x => x.id !== id);
+  if (a === 'edit') {
+    const t = prompt('Editar nota:', n.text);
+    if (t != null && t.trim()) { n.text = t.trim(); if (n.cat === 'gasto' || n.cat === 'venta') n.amount = extractAmount(n.text); }
+  }
+  save(); render();
+});
+listEl.addEventListener('change', e => {
+  if (e.target.dataset.a !== 'cat') return;
+  const n = notes.find(x => x.id === e.target.closest('.note').dataset.id);
+  n.cat = e.target.value;
+  n.amount = (n.cat === 'gasto' || n.cat === 'venta') ? extractAmount(n.text) : null;
+  save(); render();
+});
+
+// ---------- Exportar / respaldar ----------
+function download(name, content, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const stamp = () => new Date().toISOString().slice(0, 10);
+document.getElementById('exportTxt').onclick = () => {
+  let out = 'MI LIBRETA DE VOZ\n', last = '';
+  [...notes].reverse().forEach(n => {
+    const dk = dayKey(n.ts);
+    if (dk !== last) { out += `\n=== ${dayLabel(n.ts).toUpperCase()} (${new Date(n.ts).toLocaleDateString('es-CO')}) ===\n`; last = dk; }
+    out += `[${new Date(n.ts).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })}] ${CATS[n.cat].name}${n.amount ? ' ' + fmt(n.amount) : ''}${n.done ? ' (hecho)' : ''}: ${n.text}\n`;
+  });
+  download(`libreta-${stamp()}.txt`, out, 'text/plain');
+};
+document.getElementById('exportJson').onclick = () => download(`libreta-respaldo-${stamp()}.json`, JSON.stringify(notes, null, 1), 'application/json');
+const fileIn = document.getElementById('fileIn');
+document.getElementById('importJson').onclick = () => fileIn.click();
+fileIn.onchange = async () => {
+  try {
+    const data = JSON.parse(await fileIn.files[0].text());
+    if (!Array.isArray(data)) throw 0;
+    const ids = new Set(notes.map(n => n.id));
+    const nuevas = data.filter(n => n && n.id && n.text && !ids.has(n.id));
+    notes = [...notes, ...nuevas].sort((a, b) => b.ts - a.ts);
+    save(); render(); flash(`Se restauraron ${nuevas.length} notas`);
+  } catch { alert('Ese archivo no es una copia válida de la libreta.'); }
+  fileIn.value = '';
+};
+
+document.getElementById('today').textContent = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' });
+render();
+</script>
+</body>
+</html>
