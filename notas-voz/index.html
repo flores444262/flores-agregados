@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="theme-color" content="#0f172a">
 <title>Mi Libreta de Voz</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
   :root {
     --bg: #0f172a; --card: #1e293b; --card2: #273449; --txt: #e2e8f0; --muted: #94a3b8;
@@ -25,6 +28,12 @@
   #micBtn:active { transform: scale(.95); }
   #micBtn.rec { background: var(--rec); animation: pulse 1.2s infinite; }
   @keyframes pulse { 0%{box-shadow:0 0 0 0 #ef444499} 70%{box-shadow:0 0 0 22px #ef444400} 100%{box-shadow:0 0 0 0 #ef444400} }
+  #handsBtn { display: block; width: 100%; margin-top: 16px; padding: 14px; border-radius: 14px; cursor: pointer;
+    border: 2px solid var(--accent); background: transparent; color: var(--txt); font-size: 1.05rem; font-weight: 600; }
+  #handsBtn.on { background: var(--rec); border-color: var(--rec); color: #fff; }
+  #handsHelp { display: none; text-align: left; background: var(--card2); border-radius: 12px; padding: 12px 14px;
+    margin-top: 10px; font-size: .92rem; line-height: 1.7; }
+  #handsHelp small { color: var(--muted); }
   #status { margin-top: 10px; color: var(--muted); min-height: 1.2em; }
   #live { margin-top: 10px; min-height: 1.4em; font-size: 1.05rem; }
   #live .interim { color: var(--muted); }
@@ -75,6 +84,16 @@
     <button id="micBtn" title="Hablar">🎤</button>
     <div id="status">Toca el micrófono y habla</div>
     <div id="live"></div>
+    <button id="handsBtn">🚗 Activar manos libres</button>
+    <div id="handsHelp">
+      <b>Habla sin tocar nada:</b><br>
+      🗣️ <i>"Anota tanqueé 180 mil"</i> → la guarda y te dice dónde<br>
+      🗣️ <i>"Anota"</i> … <i>"Dime"</i> … y dices la nota<br>
+      🗣️ <i>"Libreta, ¿cuánto gasté hoy?"</i> · <i>"Libreta, ¿qué tengo pendiente?"</i><br>
+      🗣️ <i>"Libreta, ¿cuánto me entró hoy?"</i> · <i>"Libreta, borra la última"</i><br>
+      🗣️ <i>"Libreta, deja de escuchar"</i><br>
+      <small>Deja la pantalla prendida y la app abierta (la app no deja que se apague sola).</small>
+    </div>
     <div class="warn" id="noSpeech">Este navegador no reconoce voz. Usa Chrome o Edge (en el celular, Chrome). Mientras tanto puedes escribir abajo.</div>
     <div class="type-row">
       <input id="typeInput" placeholder="…o escribe aquí y presiona Enter">
@@ -161,9 +180,11 @@ function addNote(text) {
   text = text.charAt(0).toUpperCase() + text.slice(1);
   const cat = classify(text);
   const amount = (cat === 'gasto' || cat === 'venta') ? extractAmount(text) : null;
-  notes.unshift({ id: Date.now() + '' + Math.random().toString(36).slice(2, 6), text, cat, amount, ts: Date.now(), done: false });
+  const note = { id: Date.now() + '' + Math.random().toString(36).slice(2, 6), text, cat, amount, ts: Date.now(), done: false };
+  notes.unshift(note);
   save(); render();
   flash(`Guardado en ${CATS[cat].icon} ${CATS[cat].name}${amount ? ' · ' + fmt(amount) : ''}`);
+  return note;
 }
 
 // ---------- Voz ----------
@@ -171,54 +192,172 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const micBtn = document.getElementById('micBtn');
 const statusEl = document.getElementById('status');
 const liveEl = document.getElementById('live');
-let rec = null, recording = false, finalText = '';
+const handsBtn = document.getElementById('handsBtn');
+const handsHelp = document.getElementById('handsHelp');
+// mode: 'off' (quieto), 'tap' (toque para dictar una nota), 'hands' (manos libres, escucha siempre)
+let rec = null, mode = 'off', finalText = '', waitingNote = false, ignoreUntil = 0, wakeLock = null;
+
+// ---- Hablarle de vuelta al usuario (para no tener que mirar la pantalla) ----
+let voice = null;
+function pickVoice() {
+  const vs = speechSynthesis.getVoices().filter(v => v.lang.toLowerCase().startsWith('es'));
+  voice = vs.find(v => /co|us|419|mx/i.test(v.lang)) || vs[0] || null;
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function say(text) {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'es-CO'; if (voice) u.voice = voice; u.rate = 1.05;
+  // Mientras la app habla no le hacemos caso al micrófono, para que no se anote a sí misma.
+  ignoreUntil = Date.now() + 60000;
+  u.onend = u.onerror = () => { ignoreUntil = Date.now() + 700; };
+  speechSynthesis.speak(u);
+}
+const pesos = n => n >= 1e6 ? (n / 1e6).toLocaleString('es-CO', { maximumFractionDigits: 2 }) + (n === 1e6 ? ' millón' : ' millones') + ' de pesos'
+  : n.toLocaleString('es-CO') + ' pesos';
+
+// ---- Palabra para activar y comandos ----
+// Di "Anota …", "Apunta …" o "Libreta …". Si dices solo "Anota", te responde "Dime" y anota lo siguiente.
+const WAKE = fixB(/\b(anota|anote|apunta|apunte|libreta)\b[\s,.:;]*/);
+const COMMANDS = [
+  [fixB(/^(cu[aá]nto|qu[eé]) (he |llevo |me )?gast\w*/), () => {
+    const t = todayNotes().filter(n => n.cat === 'gasto' && n.amount).reduce((a, n) => a + n.amount, 0);
+    say(t ? `Hoy llevas ${pesos(t)} en gastos` : 'Hoy no tienes gastos anotados');
+  }],
+  [fixB(/^(cu[aá]nto|qu[eé]) (me |he |llevo )?(entr[oó]|vend[ií]\w*|ingres\w*|cobr[eé]|cobrado)/), () => {
+    const t = todayNotes().filter(n => n.cat === 'venta' && n.amount).reduce((a, n) => a + n.amount, 0);
+    say(t ? `Hoy te entraron ${pesos(t)}` : 'Hoy no tienes plata anotada que haya entrado');
+  }],
+  [fixB(/^(l[eé]e(me)?|dime|cu[aá]les|qu[eé]|mis)\b.*\b(pendientes?|recordatorios|me falta|tengo que hacer)\b/), () => {
+    const p = notes.filter(n => ['tarea', 'recordatorio'].includes(n.cat) && !n.done).slice(0, 5);
+    say(p.length ? `Tienes ${p.length === 5 ? 'estos' : p.length} pendientes: ` + p.map(n => n.text).join('. ') : 'No tienes pendientes, todo al día');
+  }],
+  [fixB(/^(borra|elimina|quita) (la )?(última|ultima|anterior)( nota)?$/), () => {
+    const n = notes.shift();
+    if (n) { save(); render(); say('Listo, borré: ' + n.text); } else say('No hay notas para borrar');
+  }],
+  [fixB(/^(deja de escuchar|ap[aá]gate|para de escuchar|ya no escuches|descansa)/), () => { say('Listo, dejo de escuchar'); stopHands(); }],
+];
+const todayNotes = () => notes.filter(n => dayKey(n.ts) === dayKey(Date.now()));
+
+function confirmNote(n) {
+  if (!n) return;
+  say(`Anotado en ${CATS[n.cat].name}${n.amount ? ', ' + pesos(n.amount) : ''}`);
+}
+
+function handleHands(text) {
+  text = text.trim();
+  if (!text) return;
+  if (waitingNote) { waitingNote = false; clearTimeout(handleHands.t); return confirmNote(addNote(text)); }
+  const m = text.match(WAKE);
+  if (!m) return; // conversación normal, radio, etc.: no se anota
+  const rest = text.slice(m.index + m[0].length).trim();
+  if (!rest) {
+    waitingNote = true; say('Dime');
+    handleHands.t = setTimeout(() => { waitingNote = false; }, 15000);
+    return;
+  }
+  const plain = rest.replace(/[.,;:!?¿¡]+/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const [re, fn] of COMMANDS) if (re.test(plain)) return fn();
+  confirmNote(addNote(rest));
+}
+
+function idleText() {
+  return mode === 'hands' ? '🚗 Manos libres: di "Anota…" y lo que quieras guardar' : 'Toca el micrófono y habla';
+}
+
+async function keepScreenOn() {
+  try { if ('wakeLock' in navigator && !wakeLock) wakeLock = await navigator.wakeLock.request('screen'); wakeLock?.addEventListener('release', () => wakeLock = null); } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && mode === 'hands') { keepScreenOn(); safeStart(); } });
+
+function safeStart() { try { rec.start(); } catch (_) {} }
+
+function startHands() {
+  if (!rec) return;
+  if (mode === 'tap') { mode = 'off'; rec.abort(); }
+  mode = 'hands'; waitingNote = false;
+  localStorage.setItem('libreta_manos_libres', '1');
+  handsBtn.classList.add('on'); handsBtn.textContent = '🚗 Manos libres ACTIVADO · tocar para apagar';
+  handsHelp.style.display = 'block';
+  micBtn.classList.add('rec');
+  statusEl.textContent = idleText();
+  keepScreenOn();
+  safeStart();
+}
+function stopHands() {
+  mode = 'off'; waitingNote = false;
+  localStorage.removeItem('libreta_manos_libres');
+  handsBtn.classList.remove('on'); handsBtn.textContent = '🚗 Activar manos libres';
+  handsHelp.style.display = 'none';
+  micBtn.classList.remove('rec');
+  liveEl.innerHTML = '';
+  statusEl.textContent = idleText();
+  wakeLock?.release(); wakeLock = null;
+  try { rec.abort(); } catch (_) {}
+}
 
 if (!SR) {
   document.getElementById('noSpeech').style.display = 'block';
   micBtn.disabled = true; micBtn.style.opacity = .4;
+  handsBtn.disabled = true; handsBtn.style.opacity = .4;
 } else {
   rec = new SR();
   rec.lang = 'es-CO';
   rec.continuous = true;
   rec.interimResults = true;
   rec.onresult = e => {
+    if (Date.now() < ignoreUntil) return;
     let interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      if (r.isFinal) finalText += r[0].transcript + ' ';
-      else interim += r[0].transcript;
+      if (r.isFinal) {
+        if (mode === 'hands') handleHands(r[0].transcript);
+        else finalText += r[0].transcript + ' ';
+      } else interim += r[0].transcript;
     }
-    liveEl.innerHTML = esc(finalText) + '<span class="interim">' + esc(interim) + '</span>';
+    liveEl.innerHTML = (mode === 'hands' ? '' : esc(finalText)) + '<span class="interim">' + esc(interim) + '</span>';
   };
   rec.onerror = e => {
-    const msg = { 'not-allowed': 'Dale permiso al micrófono para poder escucharte', 'no-speech': 'No te escuché, intenta otra vez', 'network': 'El dictado necesita internet' }[e.error];
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      if (mode === 'hands') stopHands();
+      mode = 'off'; micBtn.classList.remove('rec');
+      statusEl.textContent = 'Toca un botón y dale permiso al micrófono para poder escucharte';
+      return;
+    }
+    const msg = { 'no-speech': mode === 'tap' ? 'No te escuché, intenta otra vez' : null, 'network': 'El dictado necesita internet' }[e.error];
     if (msg) statusEl.textContent = msg;
   };
   rec.onend = () => {
-    // En celular a veces se corta solo: si seguimos grabando, reiniciamos.
-    if (recording) { try { rec.start(); } catch (_) {} return; }
+    // El celular corta el micrófono cada rato: si seguimos escuchando, lo prendemos otra vez.
+    if (mode === 'hands' || mode === 'tap') { setTimeout(() => { if (mode !== 'off') safeStart(); }, 250); return; }
     micBtn.classList.remove('rec');
     if (finalText.trim()) addNote(finalText);
     finalText = ''; liveEl.innerHTML = '';
   };
   micBtn.onclick = () => {
-    if (!recording) {
-      recording = true; finalText = '';
+    if (mode === 'hands') return stopHands();
+    if (mode === 'off') {
+      mode = 'tap'; finalText = '';
       micBtn.classList.add('rec');
       statusEl.textContent = 'Te escucho… toca otra vez para guardar';
-      try { rec.start(); } catch (_) {}
+      safeStart();
     } else {
-      recording = false;
+      mode = 'off';
       statusEl.textContent = 'Guardando…';
       rec.stop();
     }
   };
+  handsBtn.onclick = () => mode === 'hands' ? stopHands() : startHands();
+  // Si la abres con #manoslibres (o la dejaste prendida), arranca escuchando sola.
+  if (location.hash === '#manoslibres' || localStorage.getItem('libreta_manos_libres')) startHands();
 }
 
 function flash(msg) {
   statusEl.textContent = msg;
   clearTimeout(flash.t);
-  flash.t = setTimeout(() => statusEl.textContent = 'Toca el micrófono y habla', 3500);
+  flash.t = setTimeout(() => statusEl.textContent = idleText(), 3500);
 }
 
 // Escribir a mano
