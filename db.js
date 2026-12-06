@@ -1,5 +1,5 @@
 /* ================================================================
-   FLORES AGREGADOS — db.js v5
+   FLORES AGREGADOS — db.js v6
    Firebase ya enlazado — conecta automático en cualquier dispositivo
 ================================================================ */
 
@@ -48,66 +48,29 @@ const DB = {
     }
   },
 
-  async getAll(table) {
-    if (!DB_STATUS.online) return [];
-    try { return await fbGet(table); }
-    catch(e) { console.warn('[DB] getAll', table, e.message); return []; }
+  // Todas estas funciones lanzan error si falla la conexión,
+  // para que la app sepa que el cambio sigue pendiente.
+  async fetchTable(table) { return fbGet(table); },
+
+  async fetchConfig() {
+    const res = await fetch(fbUrl('config','settings'));
+    if (!res.ok) throw new Error('GET config ' + res.status);
+    return (await res.json()) || null;
   },
 
-  getVentas:    () => DB.getAll('ventas'),
-  getGastos:    () => DB.getAll('gastos'),
-  getCompras:   () => DB.getAll('compras'),
-  getPrestamos: () => DB.getAll('prestamos'),
+  put(table, record) { return fbPut(table, record); },
 
-  async getConfig() {
-    if (!DB_STATUS.online) return null;
-    try {
-      const res = await fetch(fbUrl('config','settings'));
-      const d = await res.json();
-      return d || null;
-    } catch(e) { return null; }
-  },
+  remove(table, id)  { return fbDel(table, id); },
 
-  async save(table, record) {
-    if (!DB_STATUS.online || !record) return;
-    try { await fbPut(table, record); }
-    catch(e) { console.warn('[DB] save', e.message); }
-  },
-
-  async del(table, id) {
-    if (!DB_STATUS.online) return;
-    try { await fbDel(table, id); }
-    catch(e) { console.warn('[DB] del', e.message); }
-  },
-
-  async saveConfig(obj) {
-    if (!DB_STATUS.online) return;
-    try { await fbPut('config', {id:'settings', key:'settings', ...obj}); }
-    catch(e) { console.warn('[DB] saveConfig', e.message); }
-  },
-
-  setFirebaseUrl(url) {
-    // No se usa (URL ya está fija en el código)
-    console.log('URL fija en db.js:', FIREBASE_URL);
+  // Reemplaza toda una tabla (para importar o la primera subida)
+  async replaceTable(table, records) {
+    const obj = {};
+    (records || []).forEach(r => { if (r && r.id != null) obj[r.id] = r; });
+    const res = await fetch(fbUrl(table), {
+      method: 'PUT',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(obj),
+    });
+    if (!res.ok) throw new Error('PUT ' + table + ' ' + res.status);
   },
 };
-
-// ── Actualizar UI de sincronización ─────────────────────────────
-function updateSyncUI(state) {
-  const pill = document.getElementById('sync-pill');
-  if (pill) {
-    pill.className = `sync-pill ${state}`;
-    const pl = pill.querySelector('.pill-label');
-    if (pl) pl.textContent =
-      state==='online' ? 'Firebase OK' :
-      state==='syncing'? 'Sincronizando...' : 'Local';
-  }
-  const ss = document.getElementById('sync-status');
-  if (ss) {
-    ss.className = `sync-status ${state}`;
-    const lbl = ss.querySelector('#dot-label');
-    if (lbl) lbl.textContent =
-      state==='online'  ? '🟢 Firebase OK' :
-      state==='syncing' ? '🟡 Sincronizando...' : '🔴 Local (sin Firebase)';
-  }
-}
